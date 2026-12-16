@@ -343,6 +343,12 @@ def root():
     }
 
 
+@app.get("/health")
+def health_plain():
+    """نقطة فحص سريعة جدًا لإيقاظ الخدمة."""
+    return {"status": "ok"}
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True, "model": GEMINI_MODEL, "key": bool(GEMINI_API_KEY)}
