@@ -25,8 +25,16 @@ from PIL import Image, ImageOps
 # إعدادات
 # ----------------------------------------------------------------------------
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+# سلسلة موديلات: لو الأول مشغول أو بطيء بنجرّب اللي بعده
+MODEL_CHAIN = list(dict.fromkeys([
+    GEMINI_MODEL,
+    os.environ.get("GEMINI_MODEL_FALLBACK", "gemini-3.5-flash").strip(),
+    "gemini-3.7-flash",
+    "gemini-3.5-flash-lite",
+]))
 
 ALLOWED_ORIGINS = [
     "https://ai-video-studio-app.github.io",
@@ -280,17 +288,33 @@ async def call_gemini(system_prompt: str, user_prompt: str, image: Optional[tupl
         ],
     }
 
-    url = GEMINI_URL.format(model=GEMINI_MODEL)
-    async with httpx.AsyncClient(timeout=45) as client:
-        r = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload)
-
-    if r.status_code != 200:
-        detail = ""
+    last_detail = ""
+    r = None
+    for model in MODEL_CHAIN:
+        url = GEMINI_URL.format(model=model)
         try:
-            detail = r.json().get("error", {}).get("message", "")
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload)
+        except httpx.TimeoutException:
+            last_detail = f"{model}: timeout"
+            r = None
+            continue
+
+        if r.status_code == 200:
+            break
+        try:
+            last_detail = r.json().get("error", {}).get("message", "") or str(r.status_code)
         except Exception:
-            detail = r.text[:200]
-        raise HTTPException(status_code=502, detail=f"مشكلة من Gemini: {detail or r.status_code}")
+            last_detail = r.text[:160]
+        if r.status_code in (429, 500, 502, 503, 504):
+            continue  # موديل مشغول → جرّب اللي بعده
+        raise HTTPException(status_code=502, detail=f"مشكلة من Gemini: {last_detail}")
+
+    if r is None or r.status_code != 200:
+        raise HTTPException(
+            status_code=503,
+            detail="المحرك مشغول دلوقتي. استنى ثانية وجرّب تاني.",
+        )
 
     data = r.json()
     candidates = data.get("candidates") or []
@@ -357,7 +381,7 @@ async def solve(
         raise HTTPException(status_code=400, detail="محتاج صورة للسؤال أو تكتب السؤال.")
 
     data = await call_gemini(SYSTEM_PROMPT, build_user_prompt(grade, track, subject, mode, text), prepared)
-    data["meta"] = {"grade": grade, "track": track, "subject": subject, "mode": mode, "model": GEMINI_MODEL}
+    data["meta"] = {"grade": grade, "track": track, "subject": subject, "mode": mode}
     return JSONResponse(data)
 
 
